@@ -3,13 +3,13 @@
     <AuthModals />
 
     <view class="progress-bar">
-      <text class="progress-text">已掌握 {{ masteredCount }} / {{ totalCount }}</text>
+      <text class="progress-text">已完成 {{ masteredCount }} / {{ totalCount }}</text>
     </view>
 
     <view v-if="phase === 'finished'" class="finished-card">
       <text class="finished-icon">✓</text>
       <text class="finished-title">今日学习完成</text>
-      <text class="finished-desc">已掌握全部 {{ totalCount }} 个单词</text>
+      <text class="finished-desc">已完成全部 {{ totalCount }} 个单词，明天进入复习</text>
       <view class="action-btn" @tap="handleComplete">
         <text class="action-btn-text">完成</text>
       </view>
@@ -146,8 +146,8 @@ import { onLoad } from '@dcloudio/uni-app'
 import {
   answerChoice,
   answerSpell,
+  completeTodayWord,
   getTodayHomework,
-  updateWordStatus,
 } from '@/api/xueshengxuexi'
 import AuthModals from '@/components/AuthModals.vue'
 import { useAuth } from '@/composables/useAuth'
@@ -155,6 +155,7 @@ import {
   getMasteredWordCount,
   getStudyHomeworkCache,
   getUnmasteredWords,
+  isWordCompletedToday,
   setStudyHomeworkCache,
   updateStudyWordInCache,
   WORD_STATUS,
@@ -320,7 +321,6 @@ async function handleSubmitSpell() {
     spellCorrectAnswer.value =
       result.data.correctAnswer || currentWord.value.wordText || ''
 
-    // 答错时不改本地缓存；答对后在例句阶段再更新为 MASTERED
     if (result.data.correct) {
       syncLocalWordStatus(currentWord.value.wordId, {
         progressStatus: result.data.progressStatus || WORD_STATUS.LEARNING,
@@ -351,18 +351,16 @@ async function handleExampleNext() {
   submitting.value = true
   try {
     const wordId = currentWord.value.wordId
-    const response = await updateWordStatus({
-      wordId,
-      status: WORD_STATUS.MASTERED,
-    })
+    const response = await completeTodayWord({ wordId })
     const result = response.data
 
     if (result.code !== 0) {
-      throw new Error(result.message || '更新单词状态失败')
+      throw new Error(result.message || '提交今日学习结果失败')
     }
 
     syncLocalWordStatus(wordId, {
-      progressStatus: WORD_STATUS.MASTERED,
+      progressStatus: WORD_STATUS.LEARNING,
+      completedToday: true,
     })
 
     await goNextWord()
@@ -448,7 +446,7 @@ async function goNextWord() {
     const nextIndex = queueIndex.value + 1
     if (nextIndex < queue.value.length) {
       const nextWord = queue.value[nextIndex]
-      if (nextWord && !isMasteredStatus(nextWord.progressStatus)) {
+      if (nextWord && !isWordCompletedToday(nextWord)) {
         queueIndex.value = nextIndex
         loadCurrentWord()
         return
@@ -469,10 +467,6 @@ async function goNextWord() {
   } finally {
     if (!wasSubmitting) submitting.value = false
   }
-}
-
-function isMasteredStatus(status?: string) {
-  return (status || '').toUpperCase() === WORD_STATUS.MASTERED
 }
 
 function handleComplete() {

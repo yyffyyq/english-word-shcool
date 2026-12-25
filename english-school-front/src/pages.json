@@ -28,6 +28,12 @@
       }
     },
     {
+      "path": "pages/review/learn",
+      "style": {
+        "navigationBarTitleText": "单词复习"
+      }
+    },
+    {
       "path": "pages/class/index",
       "style": {
         "navigationBarTitleText": "班级"

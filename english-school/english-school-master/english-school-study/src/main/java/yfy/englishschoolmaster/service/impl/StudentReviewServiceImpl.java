@@ -12,11 +12,15 @@ import yfy.englishschoolmaster.constant.RedisTypeConstant;
 import yfy.englishschoolmaster.constant.UserConstant;
 import yfy.englishschoolmaster.exception.ErrorCode;
 import yfy.englishschoolmaster.exception.ThrowUtils;
+import yfy.englishschoolmaster.mapper.ClassInfoMapper;
+import yfy.englishschoolmaster.mapper.ClassStudentMapper;
 import yfy.englishschoolmaster.mapper.StudentDailyReviewMapper;
-import yfy.englishschoolmaster.model.dto.StudentReview.HighWrongWordStat;
 import yfy.englishschoolmaster.model.dto.StudentReview.StudentReviewChoiceAnswerRequest;
 import yfy.englishschoolmaster.model.dto.StudentReview.StudentReviewSpellAnswerRequest;
 import yfy.englishschoolmaster.model.entity.AnswerRecord;
+import yfy.englishschoolmaster.model.entity.ClassInfo;
+import yfy.englishschoolmaster.model.entity.ClassStudent;
+import yfy.englishschoolmaster.model.entity.ClassWordTask;
 import yfy.englishschoolmaster.model.entity.StudentDailyReview;
 import yfy.englishschoolmaster.model.entity.StudentWordProgress;
 import yfy.englishschoolmaster.model.entity.Word;
@@ -28,6 +32,7 @@ import yfy.englishschoolmaster.model.vo.StudentReviewWordVO;
 import yfy.englishschoolmaster.model.vo.StudentStudyOptionVO;
 import yfy.englishschoolmaster.model.vo.UserAccountVO;
 import yfy.englishschoolmaster.service.AnswerRecordService;
+import yfy.englishschoolmaster.service.ClassWordTaskService;
 import yfy.englishschoolmaster.service.RedisService;
 import yfy.englishschoolmaster.service.StudentReviewService;
 import yfy.englishschoolmaster.service.StudentWordProgressService;
@@ -38,18 +43,19 @@ import java.sql.Date;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
 /**
  * 学生复习服务实现：
- * 复习计划优先级：高频错题 > 次日必复 > 艾宾浩斯到期。
+ * 待复习池按昨天新学、复习答错、学习时间从早到晚取出，数量不超过每日复习上限。
  *
  * @author <a href="https://github.com/yyffyyq">代码制造者yfy</a>
  */
@@ -64,15 +70,21 @@ public class StudentReviewServiceImpl extends ServiceImpl<StudentDailyReviewMapp
 
     private static final String REASON_HIGH_WRONG = "HIGH_WRONG";
     private static final String REASON_DAY1 = "DAY1_FOLLOWUP";
-    private static final String REASON_EBBINGHAUS = "EBBINGHAUS";
+    private static final String REASON_WRONG = "WRONG_RETRY";
+    private static final String REASON_CURVE = "CURVE";
     private static final String STATUS_PENDING = "PENDING";
     private static final String STATUS_DONE = "DONE";
     private static final String STATUS_LEARNING = "LEARNING";
+    private static final String STATUS_MASTERED = "MASTERED";
+    private static final String STATUS_ACTIVE = "ACTIVE";
+    private static final String STATUS_IN_CLASS = "IN_CLASS";
     private static final String ANSWER_TYPE_REVIEW = "REVIEW";
     private static final String QUESTION_CHOICE = "CHOICE";
     private static final String QUESTION_SPELL = "SPELL";
-
-    /** 复习成功后（review_count=1..n）对应间隔：2,4,7,15,30 */
+    private static final int DEFAULT_DAILY_NEW_COUNT = 10;
+    private static final int REVIEW_LIMIT_FACTOR = 6;
+    /** 连续答对 6 次后记为已掌握。前 5 次成功后的间隔是 2、4、7、15、30 天 */
+    private static final int MASTERED_SUCCESS_COUNT = 6;
     private static final int[] EBBINGHAUS_AFTER_SUCCESS = {2, 4, 7, 15, 30};
 
     private final StudentWordProgressService studentWordProgressService;
@@ -80,26 +92,37 @@ public class StudentReviewServiceImpl extends ServiceImpl<StudentDailyReviewMapp
     private final WordOptionService wordOptionService;
     private final AnswerRecordService answerRecordService;
     private final RedisService redisService;
+    private final ClassWordTaskService classWordTaskService;
+    private final ClassInfoMapper classInfoMapper;
+    private final ClassStudentMapper classStudentMapper;
 
     public StudentReviewServiceImpl(StudentWordProgressService studentWordProgressService,
                                     WordService wordService,
                                     WordOptionService wordOptionService,
                                     AnswerRecordService answerRecordService,
-                                    RedisService redisService) {
+                                    RedisService redisService,
+                                    ClassWordTaskService classWordTaskService,
+                                    ClassInfoMapper classInfoMapper,
+                                    ClassStudentMapper classStudentMapper) {
         this.studentWordProgressService = studentWordProgressService;
         this.wordService = wordService;
         this.wordOptionService = wordOptionService;
         this.answerRecordService = answerRecordService;
         this.redisService = redisService;
+        this.classWordTaskService = classWordTaskService;
+        this.classInfoMapper = classInfoMapper;
+        this.classStudentMapper = classStudentMapper;
     }
 
-    /** 实现全量复习计划生成：三条规则合并去重后幂等落库 */
+    /**
+     * 从待复习池生成当天清单。
+     * 未选中的单词不写清单，也不改下次复习日期。
+     */
     @Override
     public StudentReviewPlanRunResultVO generateReviewPlanForDate(LocalDate reviewDate) {
-        // 1. 参数
         ThrowUtils.throwIf(reviewDate == null, ErrorCode.PARAMS_ERROR, "复习日期不能为空");
-        LocalDate yesterday = reviewDate.minusDays(1);
         Date reviewSqlDate = Date.valueOf(reviewDate);
+        LocalDate yesterday = reviewDate.minusDays(1);
 
         StudentReviewPlanRunResultVO result = new StudentReviewPlanRunResultVO();
         result.setReviewDate(reviewDate);
@@ -108,76 +131,76 @@ public class StudentReviewServiceImpl extends ServiceImpl<StudentDailyReviewMapp
         result.setEbbinghausCount(0);
         result.setTotalUpsertCount(0);
 
-        // key: studentId_wordId
-        Map<String, PlanCandidate> candidates = new HashMap<>();
-
-        // 2. 规则：昨日答错次数 > 3（最高优先）
-        LocalDateTime start = yesterday.atStartOfDay();
-        LocalDateTime end = reviewDate.atStartOfDay();
-        List<HighWrongWordStat> highWrongList = this.getMapper().selectHighWrongWords(start, end);
-        if (CollUtil.isNotEmpty(highWrongList)) {
-            for (HighWrongWordStat stat : highWrongList) {
-                if (stat.getStudentId() == null || stat.getWordId() == null || stat.getClassId() == null) {
-                    continue;
-                }
-                String key = buildKey(stat.getStudentId(), stat.getWordId());
-                candidates.put(key, new PlanCandidate(
-                        stat.getStudentId(), stat.getWordId(), stat.getClassId(), REASON_HIGH_WRONG));
-            }
-            result.setHighWrongCount(highWrongList.size());
+        Map<String, StudentWordProgress> pool = new LinkedHashMap<>();
+        collectDueProgress(pool, reviewSqlDate);
+        collectYesterdayLearned(pool, yesterday);
+        if (pool.isEmpty()) {
+            log.info("复习计划生成完成, date={}, pool=0", reviewDate);
+            return result;
         }
 
-        // 3. 规则：昨日新学词次日必复
-        LocalDateTime day1Start = yesterday.atStartOfDay();
-        LocalDateTime day1End = LocalDateTime.of(yesterday, LocalTime.MAX);
-        List<StudentWordProgress> day1Progress = studentWordProgressService.list(QueryWrapper.create()
-                .ge(StudentWordProgress::getCreatedAt, day1Start)
-                .le(StudentWordProgress::getCreatedAt, day1End));
-        int day1Added = 0;
-        if (CollUtil.isNotEmpty(day1Progress)) {
-            for (StudentWordProgress progress : day1Progress) {
-                String key = buildKey(progress.getStudentId(), progress.getWordId());
-                if (candidates.containsKey(key)) {
-                    continue;
-                }
-                candidates.put(key, new PlanCandidate(
-                        progress.getStudentId(), progress.getWordId(), progress.getClassId(), REASON_DAY1));
-                day1Added++;
+        Map<Long, List<StudentWordProgress>> byStudent = new HashMap<>();
+        for (StudentWordProgress progress : pool.values()) {
+            if (progress.getStudentId() == null || progress.getWordId() == null || progress.getClassId() == null) {
+                continue;
             }
+            byStudent.computeIfAbsent(progress.getStudentId(), key -> new ArrayList<>()).add(progress);
         }
-        result.setDay1FollowupCount(day1Added);
 
-        // 4. 规则：艾宾浩斯到期（next_review_date = 今天）
-        List<StudentWordProgress> dueList = studentWordProgressService.list(QueryWrapper.create()
-                .eq(StudentWordProgress::getNextReviewDate, reviewSqlDate));
-        int ebbinghausAdded = 0;
-        if (CollUtil.isNotEmpty(dueList)) {
-            for (StudentWordProgress progress : dueList) {
-                String key = buildKey(progress.getStudentId(), progress.getWordId());
-                if (candidates.containsKey(key)) {
-                    continue;
-                }
-                candidates.put(key, new PlanCandidate(
-                        progress.getStudentId(), progress.getWordId(), progress.getClassId(), REASON_EBBINGHAUS));
-                ebbinghausAdded++;
-            }
-        }
-        result.setEbbinghausCount(ebbinghausAdded);
-
-        // 5. 落库（幂等 upsert）并回写 progress
+        Map<Long, Integer> limitCache = new HashMap<>();
+        Map<String, Boolean> inClassCache = new HashMap<>();
+        int day1Count = 0;
+        int wrongCount = 0;
+        int curveCount = 0;
         int upsert = 0;
         LocalDateTime now = LocalDateTime.now();
-        for (PlanCandidate candidate : candidates.values()) {
-            boolean saved = upsertReviewItem(candidate, reviewSqlDate, now);
-            if (saved) {
-                upsert++;
+
+        for (Map.Entry<Long, List<StudentWordProgress>> entry : byStudent.entrySet()) {
+            Long studentId = entry.getKey();
+            List<StudentWordProgress> studentPool = entry.getValue();
+            studentPool.sort(reviewOrder(reviewDate));
+
+            Map<Long, List<StudentWordProgress>> byClass = new LinkedHashMap<>();
+            for (StudentWordProgress progress : studentPool) {
+                byClass.computeIfAbsent(progress.getClassId(), key -> new ArrayList<>()).add(progress);
             }
-            applyProgressForPlan(candidate, reviewDate, now);
+            for (Map.Entry<Long, List<StudentWordProgress>> classEntry : byClass.entrySet()) {
+                Long classId = classEntry.getKey();
+                if (!isStudentInClass(studentId, classId, inClassCache)) {
+                    continue;
+                }
+                int limit = resolveReviewLimit(classId, reviewDate, limitCache);
+                if (limit <= 0) {
+                    continue;
+                }
+                List<StudentWordProgress> selected = classEntry.getValue();
+                if (selected.size() > limit) {
+                    selected = selected.subList(0, limit);
+                }
+                int sortOrder = 1;
+                for (StudentWordProgress progress : selected) {
+                    String reason = resolveSchedule(progress, reviewDate);
+                    if (REASON_DAY1.equals(reason)) {
+                        day1Count++;
+                    } else if (REASON_WRONG.equals(reason)) {
+                        wrongCount++;
+                    } else {
+                        curveCount++;
+                    }
+                    if (upsertReviewItem(progress, reason, sortOrder, reviewSqlDate, now)) {
+                        upsert++;
+                    }
+                    sortOrder++;
+                }
+            }
         }
+
+        result.setDay1FollowupCount(day1Count);
+        result.setHighWrongCount(wrongCount);
+        result.setEbbinghausCount(curveCount);
         result.setTotalUpsertCount(upsert);
-        log.info("复习计划生成完成, date={}, highWrong={}, day1={}, ebbinghaus={}, upsert={}",
-                reviewDate, result.getHighWrongCount(), result.getDay1FollowupCount(),
-                result.getEbbinghausCount(), upsert);
+        log.info("复习计划生成完成, date={}, day1={}, wrongRetry={}, curve={}, upsert={}",
+                reviewDate, day1Count, wrongCount, curveCount, upsert);
         return result;
     }
 
@@ -270,28 +293,40 @@ public class StudentReviewServiceImpl extends ServiceImpl<StudentDailyReviewMapp
         return buildAnswerResult(request.getWordId(), correct, correctAnswer, status);
     }
 
-    /** 幂等写入复习项：已存在时按 reason 优先级决定是否更新 */
-    private boolean upsertReviewItem(PlanCandidate candidate, Date reviewSqlDate, LocalDateTime now) {
+    /** 幂等写入复习项。已完成的不改回待复习；未完成的更新原因和顺序 */
+    private boolean upsertReviewItem(StudentWordProgress progress, String reason, int sortOrder,
+                                     Date reviewSqlDate, LocalDateTime now) {
         StudentDailyReview exist = this.getOne(QueryWrapper.create()
-                .eq(StudentDailyReview::getStudentId, candidate.studentId)
-                .eq(StudentDailyReview::getWordId, candidate.wordId)
+                .eq(StudentDailyReview::getStudentId, progress.getStudentId())
+                .eq(StudentDailyReview::getWordId, progress.getWordId())
                 .eq(StudentDailyReview::getReviewDate, reviewSqlDate));
         if (exist != null) {
-            // 已存在：若新 reason 优先级更高则更新 reason；已 DONE 不改回 PENDING
-            if (reasonPriority(candidate.reason) > reasonPriority(exist.getReason())
-                    && !STATUS_DONE.equalsIgnoreCase(exist.getStatus())) {
-                exist.setReason(candidate.reason);
-                exist.setUpdatedAt(now);
-                return this.updateById(exist);
+            if (STATUS_DONE.equalsIgnoreCase(exist.getStatus())) {
+                return false;
             }
-            return false;
+            boolean changed = false;
+            if (reasonPriority(reason) >= reasonPriority(exist.getReason())
+                    && !Objects.equals(exist.getReason(), reason)) {
+                exist.setReason(reason);
+                changed = true;
+            }
+            if (!Objects.equals(exist.getSortOrder(), sortOrder)) {
+                exist.setSortOrder(sortOrder);
+                changed = true;
+            }
+            if (!changed) {
+                return false;
+            }
+            exist.setUpdatedAt(now);
+            return this.updateById(exist);
         }
         StudentDailyReview item = StudentDailyReview.builder()
-                .studentId(candidate.studentId)
-                .classId(candidate.classId)
-                .wordId(candidate.wordId)
+                .studentId(progress.getStudentId())
+                .classId(progress.getClassId())
+                .wordId(progress.getWordId())
                 .reviewDate(reviewSqlDate)
-                .reason(candidate.reason)
+                .reason(reason)
+                .sortOrder(sortOrder)
                 .status(STATUS_PENDING)
                 .createdAt(now)
                 .updatedAt(now)
@@ -299,30 +334,133 @@ public class StudentReviewServiceImpl extends ServiceImpl<StudentDailyReviewMapp
         return this.save(item);
     }
 
-    /** 生成计划时同步回写 student_word_progress 的 next_review_date 等字段 */
-    private void applyProgressForPlan(PlanCandidate candidate, LocalDate reviewDate, LocalDateTime now) {
-        StudentWordProgress progress = studentWordProgressService.getOne(QueryWrapper.create()
-                .eq(StudentWordProgress::getStudentId, candidate.studentId)
-                .eq(StudentWordProgress::getWordId, candidate.wordId));
-        if (progress == null) {
+    /** 到期且未掌握的进度进入待复习池 */
+    private void collectDueProgress(Map<String, StudentWordProgress> pool, Date reviewSqlDate) {
+        List<StudentWordProgress> dueList = studentWordProgressService.list(QueryWrapper.create()
+                .eq(StudentWordProgress::getStatus, STATUS_LEARNING)
+                .isNotNull(StudentWordProgress::getNextReviewDate)
+                .le(StudentWordProgress::getNextReviewDate, reviewSqlDate));
+        putPool(pool, dueList);
+    }
+
+    /** 昨天第一次学过、还没掌握的单词，即使下次复习日期为空也进入池子 */
+    private void collectYesterdayLearned(Map<String, StudentWordProgress> pool, LocalDate yesterday) {
+        List<StudentWordProgress> day1Progress = studentWordProgressService.list(QueryWrapper.create()
+                .eq(StudentWordProgress::getStatus, STATUS_LEARNING)
+                .ge(StudentWordProgress::getCreatedAt, yesterday.atStartOfDay())
+                .lt(StudentWordProgress::getCreatedAt, yesterday.plusDays(1).atStartOfDay()));
+        putPool(pool, day1Progress);
+    }
+
+    private void putPool(Map<String, StudentWordProgress> pool, List<StudentWordProgress> progressList) {
+        if (CollUtil.isEmpty(progressList)) {
             return;
         }
-        progress.setNextReviewDate(Date.valueOf(reviewDate));
-        progress.setStatus(STATUS_LEARNING);
-        progress.setUpdatedAt(now);
-
-        if (REASON_HIGH_WRONG.equals(candidate.reason)) {
-            // 重置艾宾浩斯节奏
-            progress.setReviewCount(0);
-            progress.setIntervalDays(1);
-            progress.setIsWrongWord(1);
-        } else if (REASON_DAY1.equals(candidate.reason)) {
-            if (progress.getReviewCount() == null) {
-                progress.setReviewCount(0);
+        for (StudentWordProgress progress : progressList) {
+            if (progress.getStudentId() == null || progress.getWordId() == null) {
+                continue;
             }
-            progress.setIntervalDays(1);
+            pool.putIfAbsent(buildKey(progress.getStudentId(), progress.getWordId()), progress);
         }
-        studentWordProgressService.updateById(progress);
+    }
+
+    private Comparator<StudentWordProgress> reviewOrder(LocalDate reviewDate) {
+        return Comparator
+                .comparingInt((StudentWordProgress progress) -> scheduleRank(resolveSchedule(progress, reviewDate)))
+                .thenComparing(progress -> progress.getCreatedAt() == null ? LocalDateTime.MAX : progress.getCreatedAt())
+                .thenComparing(progress -> progress.getId() == null ? Long.MAX_VALUE : progress.getId());
+    }
+
+    /**
+     * 有明确复习原因时按原因分档。
+     * 旧数据没有原因时：昨天新建的算新学，间隔已重置的算答错重来，其余算曲线到期。
+     */
+    private String resolveSchedule(StudentWordProgress progress, LocalDate reviewDate) {
+        String schedule = StrUtil.blankToDefault(progress.getReviewSchedule(), "").trim().toUpperCase();
+        if (REASON_DAY1.equals(schedule) || REASON_WRONG.equals(schedule) || REASON_CURVE.equals(schedule)) {
+            return schedule;
+        }
+        if (REASON_HIGH_WRONG.equals(schedule)) {
+            return REASON_WRONG;
+        }
+        LocalDate createdDate = progress.getCreatedAt() == null ? null : progress.getCreatedAt().toLocalDate();
+        if (createdDate != null && createdDate.equals(reviewDate.minusDays(1))) {
+            return REASON_DAY1;
+        }
+        boolean reset = (progress.getReviewCount() == null || progress.getReviewCount() == 0)
+                && (progress.getIntervalDays() == null || progress.getIntervalDays() <= 1);
+        if (reset) {
+            return REASON_WRONG;
+        }
+        return REASON_CURVE;
+    }
+
+    private int scheduleRank(String reason) {
+        if (REASON_DAY1.equals(reason)) {
+            return 0;
+        }
+        if (REASON_WRONG.equals(reason)) {
+            return 1;
+        }
+        return 2;
+    }
+
+    /** 班级停用或当天没有生效任务时返回 0，不生成复习清单 */
+    private int resolveReviewLimit(Long classId, LocalDate reviewDate, Map<Long, Integer> cache) {
+        if (classId == null) {
+            return 0;
+        }
+        Integer cached = cache.get(classId);
+        if (cached != null) {
+            return cached;
+        }
+        int limit = 0;
+        ClassInfo classInfo = classInfoMapper.selectOneById(classId);
+        if (classInfo != null && STATUS_ACTIVE.equalsIgnoreCase(classInfo.getStatus())) {
+            List<ClassWordTask> tasks = classWordTaskService.list(QueryWrapper.create()
+                    .eq(ClassWordTask::getClassId, classId)
+                    .eq(ClassWordTask::getStatus, STATUS_ACTIVE));
+            if (CollUtil.isNotEmpty(tasks)) {
+                for (ClassWordTask task : tasks) {
+                    if (!isTaskEffectiveOn(task, reviewDate)) {
+                        continue;
+                    }
+                    limit = Math.max(limit, reviewLimitOf(task));
+                }
+            }
+        }
+        cache.put(classId, limit);
+        return limit;
+    }
+
+    private int reviewLimitOf(ClassWordTask task) {
+        int dailyNewCount = task.getDailyNewCount() == null || task.getDailyNewCount() <= 0
+                ? DEFAULT_DAILY_NEW_COUNT : task.getDailyNewCount();
+        int limit = task.getDailyReviewLimit() == null || task.getDailyReviewLimit() <= 0
+                ? dailyNewCount * REVIEW_LIMIT_FACTOR : task.getDailyReviewLimit();
+        return Math.max(limit, dailyNewCount);
+    }
+
+    private boolean isTaskEffectiveOn(ClassWordTask task, LocalDate reviewDate) {
+        if (task.getStartDate() != null && task.getStartDate().toLocalDate().isAfter(reviewDate)) {
+            return false;
+        }
+        return task.getEndDate() == null || !task.getEndDate().toLocalDate().isBefore(reviewDate);
+    }
+
+    private boolean isStudentInClass(Long studentId, Long classId, Map<String, Boolean> cache) {
+        String key = studentId + "_" + classId;
+        Boolean cached = cache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        ClassStudent relation = classStudentMapper.selectOneByQuery(QueryWrapper.create()
+                .eq(ClassStudent::getStudentId, studentId)
+                .eq(ClassStudent::getClassId, classId)
+                .eq(ClassStudent::getStatus, STATUS_IN_CLASS));
+        boolean inClass = relation != null;
+        cache.put(key, inClass);
+        return inClass;
     }
 
     /** 从 DB 组装今日 PENDING 状态的复习词表 */
@@ -337,13 +475,20 @@ public class StudentReviewServiceImpl extends ServiceImpl<StudentDailyReviewMapp
         List<StudentDailyReview> reviews = this.list(QueryWrapper.create()
                 .eq(StudentDailyReview::getStudentId, studentId)
                 .eq(StudentDailyReview::getReviewDate, todaySql)
-                .eq(StudentDailyReview::getStatus, STATUS_PENDING));
+                .eq(StudentDailyReview::getStatus, STATUS_PENDING)
+                .orderBy(StudentDailyReview::getSortOrder, true)
+                .orderBy(StudentDailyReview::getId, true));
         if (CollUtil.isEmpty(reviews)) {
             return cache;
         }
 
         cache.setClassId(reviews.get(0).getClassId());
-        List<Long> wordIds = reviews.stream().map(StudentDailyReview::getWordId).filter(Objects::nonNull).distinct().toList();
+        List<Long> wordIds = new ArrayList<>();
+        for (StudentDailyReview review : reviews) {
+            if (review.getWordId() != null && !wordIds.contains(review.getWordId())) {
+                wordIds.add(review.getWordId());
+            }
+        }
         Map<Long, String> reasonMap = new HashMap<>();
         for (StudentDailyReview review : reviews) {
             reasonMap.put(review.getWordId(), review.getReason());
@@ -412,7 +557,8 @@ public class StudentReviewServiceImpl extends ServiceImpl<StudentDailyReviewMapp
     }
 
     /**
-     * 复习答对：推进艾宾浩斯并标记 DONE；答错：次日再复，当日 review 仍 DONE（已完成本次作答）。
+     * 当天这条复习记为已完成。
+     * 答对按 2、4、7、15、30 天推进，第 6 次答对记为已掌握；答错则明天按答错重来。
      */
     private String applyReviewResult(Long studentId, StudentDailyReview review, boolean correct) {
         LocalDateTime now = LocalDateTime.now();
@@ -429,32 +575,49 @@ public class StudentReviewServiceImpl extends ServiceImpl<StudentDailyReviewMapp
 
         progress.setLastStudiedAt(now);
         progress.setUpdatedAt(now);
-        progress.setStatus(STATUS_LEARNING);
 
         if (correct) {
             progress.setCorrectCount((progress.getCorrectCount() == null ? 0 : progress.getCorrectCount()) + 1);
             int nextCount = (progress.getReviewCount() == null ? 0 : progress.getReviewCount()) + 1;
             progress.setReviewCount(nextCount);
-            int interval = resolveIntervalDays(nextCount);
+            if (nextCount >= MASTERED_SUCCESS_COUNT) {
+                markMastered(progress, now);
+                return STATUS_MASTERED;
+            }
+            int interval = EBBINGHAUS_AFTER_SUCCESS[nextCount - 1];
+            progress.setStatus(STATUS_LEARNING);
             progress.setIntervalDays(interval);
             progress.setNextReviewDate(Date.valueOf(today.plusDays(interval)));
+            progress.setReviewSchedule(REASON_CURVE);
         } else {
             progress.setWrongCount((progress.getWrongCount() == null ? 0 : progress.getWrongCount()) + 1);
             progress.setIsWrongWord(1);
-            progress.setNextReviewDate(Date.valueOf(today.plusDays(1)));
+            progress.setStatus(STATUS_LEARNING);
+            progress.setReviewCount(0);
             progress.setIntervalDays(1);
+            progress.setNextReviewDate(Date.valueOf(today.plusDays(1)));
+            progress.setReviewSchedule(REASON_WRONG);
         }
-        studentWordProgressService.updateById(progress);
+        boolean updated = studentWordProgressService.updateById(progress);
+        ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR, "更新复习进度失败");
         return progress.getStatus();
     }
 
-    /** 根据 review_count 查表得到艾宾浩斯间隔天数（2/4/7/15/30） */
-    private int resolveIntervalDays(int reviewCountAfterSuccess) {
-        if (reviewCountAfterSuccess <= 0) {
-            return 1;
-        }
-        int index = Math.min(reviewCountAfterSuccess - 1, EBBINGHAUS_AFTER_SUCCESS.length - 1);
-        return EBBINGHAUS_AFTER_SUCCESS[index];
+    /** 掌握后清掉下次复习日期，避免继续留在待复习池 */
+    private void markMastered(StudentWordProgress progress, LocalDateTime now) {
+        boolean updated = studentWordProgressService.updateChain()
+                .set(StudentWordProgress::getStatus, STATUS_MASTERED)
+                .set(StudentWordProgress::getReviewCount, progress.getReviewCount())
+                .set(StudentWordProgress::getCorrectCount, progress.getCorrectCount())
+                .set(StudentWordProgress::getWrongCount, progress.getWrongCount())
+                .set(StudentWordProgress::getIntervalDays, 0)
+                .set(StudentWordProgress::getLastStudiedAt, now)
+                .set(StudentWordProgress::getUpdatedAt, now)
+                .setRaw(StudentWordProgress::getNextReviewDate, "NULL")
+                .setRaw(StudentWordProgress::getReviewSchedule, "NULL")
+                .eq(StudentWordProgress::getId, progress.getId())
+                .update();
+        ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR, "更新复习进度失败");
     }
 
     private void saveAnswerRecord(Long studentId, Long classId, Long wordId,
@@ -483,15 +646,15 @@ public class StudentReviewServiceImpl extends ServiceImpl<StudentDailyReviewMapp
         return result;
     }
 
-    /** 复习 reason 优先级：HIGH_WRONG > DAY1 > EBBINGHAUS */
+    /** 复习原因优先级：昨天新学 > 答错重来 > 曲线到期 */
     private int reasonPriority(String reason) {
-        if (REASON_HIGH_WRONG.equals(reason)) {
+        if (REASON_DAY1.equals(reason)) {
             return 3;
         }
-        if (REASON_DAY1.equals(reason)) {
+        if (REASON_WRONG.equals(reason) || REASON_HIGH_WRONG.equals(reason)) {
             return 2;
         }
-        if (REASON_EBBINGHAUS.equals(reason)) {
+        if (REASON_CURVE.equals(reason)) {
             return 1;
         }
         return 0;
@@ -507,6 +670,4 @@ public class StudentReviewServiceImpl extends ServiceImpl<StudentDailyReviewMapp
                 ErrorCode.NO_AUTH_ERROR, "仅学生可访问复习接口");
     }
 
-    private record PlanCandidate(Long studentId, Long wordId, Long classId, String reason) {
-    }
 }

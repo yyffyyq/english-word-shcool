@@ -46,13 +46,15 @@ public class UserAccountController {
      *       b. 已经登录过了，就匹配数据库中openid。
      * 登录成功后，会按用户 id 查询 class_student 中已加入的班级，
      *       将 classId 列表写入 Redis（key: student.class.ids:{userId}）
-     * 这里需要注意 教师登录需要再做一个判断，这里采用多表查询 通过openid先是拿到user_account表中id再拿id去查找审核表中审核状态是否通过
+     * 教师在 user_account 中没有记录时，再用 openid 查询 teacher_approval。
+     * 存在待审批记录则返回审核中状态，不再引导重新注册。
      * @param request
      * @return
      */
     @Operation(summary = "微信一键登录",
             description = "小程序通过 code + 登录角色登录。优先读 Redis 会话，未命中再查库；"
-                    + "未注册时返回仅含 openid 的 VO。学生登录成功后会缓存已加入班级 ID，并刷新今日作业/复习词表缓存。")
+                    + "未注册时返回仅含 openid 的 VO。教师没有账号时会再查待审批记录，审核中返回 role=TEACHER、status=PENDING。"
+                    + "学生登录成功后会缓存已加入班级 ID，并刷新今日作业/复习词表缓存。")
     @PostMapping("/login")
     public BaseResponse<UserAccountVO> loginUser(@RequestBody UserAccountLoginRequest request){
 
@@ -63,7 +65,7 @@ public class UserAccountController {
         //    已注册用户登录成功后，会同步缓存其加入的班级 id 列表到 Redis
         UserAccountVO loginInfo = userAccountService.getLogin(request);
 
-        // 3. 封装返回类型给前端（id 为空表示未注册，openid 供注册接口使用）
+        // 3. 封装返回。id 为空且 status=PENDING 表示教师审核中；id 为空且没有 status 才是未注册
         return ResultUtils.success(loginInfo);
     }
 

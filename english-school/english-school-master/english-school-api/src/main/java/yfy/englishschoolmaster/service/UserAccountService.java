@@ -20,7 +20,7 @@ public interface UserAccountService extends IService<UserAccount> {
     /**
      * 小程序微信登录：
      * 通过 code 换取 openid 后查询或缓存用户信息，
-     *       未注册时仅返回 openid
+     *       未注册时仅返回 openid；教师已提交申请且仍在审核中时返回 status=PENDING
      *       学生登录成功后刷新班级、今日作业与复习 Redis 缓存
      *
      * @param request 登录请求体（code、登录角色 TEACHER/STUDENT）

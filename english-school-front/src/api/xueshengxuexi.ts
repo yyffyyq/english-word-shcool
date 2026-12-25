@@ -63,3 +63,18 @@ export async function updateWordStatus(
     ...(options || {}),
   });
 }
+
+/** 完成今日新词学习 学完后保持 LEARNING，安排次日复习，并刷新今日作业缓存。 PUT /studentStudy/progress/complete */
+export async function completeTodayWord(
+  body: API.StudentWordCompleteRequest,
+  options?: { [key: string]: any }
+) {
+  return request<API.BaseResponseBoolean>("/studentStudy/progress/complete", {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    data: body,
+    ...(options || {}),
+  });
+}

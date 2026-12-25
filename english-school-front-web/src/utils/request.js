@@ -104,7 +104,8 @@ service.interceptors.response.use(res => {
           ElMessage.warning(msg || '登录已失效，请重新登录')
           useUserStore().logOut().finally(() => {
             isRelogin.show = false
-            location.href = `/login?redirect=${encodeURIComponent(location.pathname + location.search + location.hash)}`
+            const base = import.meta.env.BASE_URL || '/'
+            location.href = `${base}login?redirect=${encodeURIComponent(location.pathname + location.search + location.hash)}`
           })
         }
       }

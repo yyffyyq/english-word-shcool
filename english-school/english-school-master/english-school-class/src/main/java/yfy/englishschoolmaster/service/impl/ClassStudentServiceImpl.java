@@ -7,6 +7,7 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import yfy.englishschoolmaster.config.RedisConfig;
 import yfy.englishschoolmaster.constant.RedisTypeConstant;
 import yfy.englishschoolmaster.exception.BusinessException;
 import yfy.englishschoolmaster.exception.ErrorCode;
@@ -23,6 +24,7 @@ import yfy.englishschoolmaster.service.RedisService;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 班级学生关系服务实现：
@@ -71,9 +73,10 @@ public class ClassStudentServiceImpl extends ServiceImpl<ClassStudentMapper, Cla
         // 3. 写入入班关系
         int rows = classStudentMapper.insert(classStudent);
 
-        // 4. 按个人进度补齐当日学习计划
+        // 4. 按个人进度补齐当日学习计划，并立刻刷新该学生的班级缓存
         if (rows > 0) {
             classDailyAssignmentService.backfillTodayForStudent(redisResult.getId(), request.getStudentId());
+            refreshStudentClassIdsCache(request.getStudentId(), redisResult.getId());
         }
         return rows;
     }
@@ -108,10 +111,23 @@ public class ClassStudentServiceImpl extends ServiceImpl<ClassStudentMapper, Cla
         // active_student_id 为数据库生成列，禁止手动赋值
         int rows = classStudentMapper.insert(classStudent);
 
-        // 5. 按个人进度补齐当日学习计划
+        // 5. 按个人进度补齐当日学习计划，并立刻刷新该学生的班级缓存
         if (rows > 0) {
             classDailyAssignmentService.backfillTodayForStudent(classInfo.getId(), request.getStudentId());
+            refreshStudentClassIdsCache(request.getStudentId(), classInfo.getId());
         }
         return rows;
+    }
+
+    /**
+     * 入班成功后覆盖 student.class.ids。
+     * 登录时写入的是加入前的班级列表，不覆盖的话小程序会继续读到旧数据。
+     */
+    private void refreshStudentClassIdsCache(Long studentId, Long classId) {
+        if (studentId == null || classId == null) {
+            return;
+        }
+        redisService.write(List.of(classId), RedisConfig.DEFAULT_EXPIRE,
+                RedisTypeConstant.STUDENT_CLASS_IDS, String.valueOf(studentId));
     }
 }

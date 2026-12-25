@@ -49,12 +49,12 @@ public class UserAccountVO implements Serializable {
     private String avatarUrl;
 
     /**
-     * 账号状态：NORMAL 正常，DISABLED 禁用
+     * 账号状态：NORMAL 正常，DISABLED 禁用，PENDING 教师审核中
      */
     private String status;
 
     /**
-     * 微信 openid，仅未注册时返回，供前端引导注册
+     * 微信 openid。未注册或教师审核中时返回，审核中同时带 role 和 status
      */
     private String openid;
 }

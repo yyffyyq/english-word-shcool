@@ -55,7 +55,7 @@ public class ClassInfoController {
      * 学生加入班级接口（学生权限)
      */
     @Operation(summary = "学生加入班级",
-            description = "学生通过邀请码加入班级：优先读 Redis 邀请码缓存，未命中则查库并回写缓存。入班成功后会补发当日已分配的学习计划。需学生登录态。")
+            description = "学生通过邀请码加入班级：优先读 Redis 邀请码缓存，未命中则查库并回写缓存。入班成功后补发当日学习计划，并立即覆盖该学生的班级列表缓存 student.class.ids。需学生登录态。")
     @PostMapping("/add/student")
     @AuthCheck
     public BaseResponse<String> studentJoinClass(@RequestBody ClassStudentAddStudentRequest request){

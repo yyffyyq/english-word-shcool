@@ -4,10 +4,10 @@
     <view class="header">
       <view class="header-main">
         <text class="title">作业</text>
-        <text class="subtitle">布置与管理班级单词作业</text>
+        <text v-if="!isReviewPending" class="subtitle">布置与管理班级单词作业</text>
       </view>
       <view
-        v-if="isTeacher"
+        v-if="isTeacher && !isReviewPending"
         class="dispatch-btn"
         :class="{ disabled: dispatching }"
         @tap="handleDispatchHomework"
@@ -16,12 +16,16 @@
       </view>
     </view>
 
-    <view class="empty-card" @tap="handleAction">
+    <view v-if="isReviewPending" class="pending-panel">
+      <text class="pending-text">审核中，请等待</text>
+    </view>
+
+    <view v-if="!isReviewPending" class="empty-card" @tap="handleAction">
       <text class="empty-icon">+</text>
       <text class="empty-text">创建作业</text>
     </view>
 
-    <view class="homework-list">
+    <view v-if="!isReviewPending" class="homework-list">
       <view
         v-for="item in homeworkList"
         :key="item.id"
@@ -407,6 +411,7 @@ type BookUnitOption = {
 const auth = useAuth()
 const store = useUserStore()
 const isTeacher = computed(() => store.isTeacher.value)
+const isReviewPending = computed(() => store.isPending.value)
 const dispatching = ref(false)
 
 const showCreateModal = ref(false)
@@ -554,11 +559,11 @@ const canSubmit = computed(() => {
 
 onShow(() => {
   syncCustomTabBar('pages/homework/index')
-  if (!store.isLoggedIn.value) {
+  if (!store.isLoggedIn.value || store.isPending.value) {
     homeworkList.value = []
     return
   }
-  if (store.isLoggedIn.value && !store.isTeacher.value) {
+  if (!store.isTeacher.value) {
     uni.switchTab({ url: '/pages/index/index' })
     return
   }
@@ -1361,6 +1366,21 @@ async function submitDailyHomework() {
 .empty-text {
   margin-top: 16rpx;
   font-size: 28rpx;
+  color: #7a8594;
+}
+
+.pending-panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 320rpx;
+  border-radius: 32rpx;
+  background: #fff;
+  border: 2rpx solid #e8f4fe;
+}
+
+.pending-text {
+  font-size: 30rpx;
   color: #7a8594;
 }
 

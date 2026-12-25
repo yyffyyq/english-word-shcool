@@ -2,6 +2,7 @@ package yfy.englishschoolmaster.service;
 
 import yfy.englishschoolmaster.model.dto.StudentStudy.StudentChoiceAnswerRequest;
 import yfy.englishschoolmaster.model.dto.StudentStudy.StudentSpellAnswerRequest;
+import yfy.englishschoolmaster.model.dto.StudentStudy.StudentWordCompleteRequest;
 import yfy.englishschoolmaster.model.dto.StudentStudy.StudentWordStatusUpdateRequest;
 import yfy.englishschoolmaster.model.vo.StudentAnswerResultVO;
 import yfy.englishschoolmaster.model.vo.StudentHomeworkCacheVO;
@@ -59,6 +60,16 @@ public interface StudentStudyService {
      * @return 是否成功
      */
     boolean updateWordStatus(StudentWordStatusUpdateRequest request, UserAccountVO loginUser);
+
+    /**
+     * 完成今日新词学习：
+     * 状态保持 LEARNING，写入次日复习日期，并从今日作业中移除。
+     *
+     * @param request   学完请求（wordId）
+     * @param loginUser 当前登录学生
+     * @return 是否成功
+     */
+    boolean completeTodayWord(StudentWordCompleteRequest request, UserAccountVO loginUser);
 
     /**
      * 扫描即将过期（剩余 TTL ≤ 10 分钟）的作业缓存，将学习进度回写数据库。

@@ -4,15 +4,19 @@
 
     <view class="header">
       <text class="title">班级</text>
-      <text class="subtitle">{{ subtitle }}</text>
+      <text v-if="!isReviewPending" class="subtitle">{{ subtitle }}</text>
     </view>
 
-    <view class="empty-card" @tap="handleAction">
+    <view v-if="isReviewPending" class="pending-panel">
+      <text class="pending-text">审核中，请等待</text>
+    </view>
+
+    <view v-if="!isReviewPending" class="empty-card" @tap="handleAction">
       <text class="empty-icon">+</text>
       <text class="empty-text">{{ actionText }}</text>
     </view>
 
-    <view class="class-list">
+    <view v-if="!isReviewPending" class="class-list">
       <view
         v-for="item in classList"
         :key="item.id"
@@ -188,6 +192,7 @@ const joinForm = reactive({
 })
 
 const isTeacher = computed(() => store.isTeacher.value)
+const isReviewPending = computed(() => store.isPending.value)
 const isStudent = computed(() => store.isStudent.value)
 const canEnterClassDetail = computed(() => !isStudent.value)
 const actionText = computed(() => (isTeacher.value ? '创建班级' : '加入班级'))
@@ -203,7 +208,7 @@ const hasMore = computed(() => pageNum.value < totalPage.value)
 
 onShow(() => {
   syncCustomTabBar('pages/class/index')
-  if (!store.isLoggedIn.value) {
+  if (!store.isLoggedIn.value || store.isPending.value) {
     classList.value = []
     return
   }
@@ -460,6 +465,21 @@ async function fetchClassList(replace: boolean) {
 .empty-text {
   margin-top: 16rpx;
   font-size: 28rpx;
+  color: #7a8594;
+}
+
+.pending-panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 320rpx;
+  border-radius: 32rpx;
+  background: #fff;
+  border: 2rpx solid #e8f4fe;
+}
+
+.pending-text {
+  font-size: 30rpx;
   color: #7a8594;
 }
 

@@ -13,6 +13,7 @@ import yfy.englishschoolmaster.exception.ErrorCode;
 import yfy.englishschoolmaster.exception.ThrowUtils;
 import yfy.englishschoolmaster.model.dto.StudentStudy.StudentChoiceAnswerRequest;
 import yfy.englishschoolmaster.model.dto.StudentStudy.StudentSpellAnswerRequest;
+import yfy.englishschoolmaster.model.dto.StudentStudy.StudentWordCompleteRequest;
 import yfy.englishschoolmaster.model.dto.StudentStudy.StudentWordStatusUpdateRequest;
 import yfy.englishschoolmaster.model.entity.AnswerRecord;
 import yfy.englishschoolmaster.model.entity.ClassDailyAssignment;
@@ -72,8 +73,10 @@ public class StudentStudyServiceImpl implements StudentStudyService {
     private static final String ANSWER_TYPE_NEW = "NEW";
     private static final String QUESTION_CHOICE = "CHOICE";
     private static final String QUESTION_SPELL = "SPELL";
+    private static final String REVIEW_SCHEDULE_DAY1 = "DAY1_FOLLOWUP";
     private static final Set<String> STUDY_STATUS_SET = Set.of(STATUS_NEW, STATUS_LEARNING);
     private static final Set<String> UPDATABLE_STATUS_SET = Set.of(STATUS_LEARNING, STATUS_MASTERED);
+    private static final int MASTERED_REVIEW_COUNT = 6;
 
     private final RedisService redisService;
     private final ClassStudentService classStudentService;
@@ -216,6 +219,13 @@ public class StudentStudyServiceImpl implements StudentStudyService {
                 .eq(StudentWordProgress::getWordId, request.getWordId()));
         ThrowUtils.throwIf(progress == null, ErrorCode.NOT_FOUND_ERROR, "单词学习进度不存在");
 
+        // 当天学完不能直接 MASTERED，否则第二天复习计划会跳过该词
+        if (STATUS_MASTERED.equals(targetStatus) && !isReviewCurveComplete(progress)) {
+            StudentWordCompleteRequest completeRequest = new StudentWordCompleteRequest();
+            completeRequest.setWordId(request.getWordId());
+            return completeTodayWord(completeRequest, loginUser);
+        }
+
         // 2. 更新数据库
         LocalDateTime now = LocalDateTime.now();
         progress.setStatus(targetStatus);
@@ -231,6 +241,39 @@ public class StudentStudyServiceImpl implements StudentStudyService {
             rewriteHomeworkCacheProgress(loginUser.getId(), request.getWordId(), targetStatus,
                     progress.getCorrectCount(), progress.getWrongCount());
         }
+        return true;
+    }
+
+    /** 完成今日新词：进入复习曲线，并从今日作业缓存中移除 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public boolean completeTodayWord(StudentWordCompleteRequest request, UserAccountVO loginUser) {
+        checkStudent(loginUser);
+        ThrowUtils.throwIf(request == null, ErrorCode.PARAMS_ERROR, "学完请求为空");
+        ThrowUtils.throwIf(request.getWordId() == null || request.getWordId() <= 0, ErrorCode.PARAMS_ERROR, "单词ID不合法");
+
+        StudentWordProgress progress = studentWordProgressService.getOne(QueryWrapper.create()
+                .eq(StudentWordProgress::getStudentId, loginUser.getId())
+                .eq(StudentWordProgress::getWordId, request.getWordId()));
+        ThrowUtils.throwIf(progress == null, ErrorCode.NOT_FOUND_ERROR, "单词学习进度不存在");
+        ThrowUtils.throwIf(isReviewCurveComplete(progress),
+                ErrorCode.OPERATION_ERROR, "该单词已掌握，无需再学");
+
+        LocalDate today = LocalDate.now(ZONE_SHANGHAI);
+        LocalDateTime now = LocalDateTime.now();
+        progress.setStatus(STATUS_LEARNING);
+        if (progress.getReviewCount() == null) {
+            progress.setReviewCount(0);
+        }
+        progress.setIntervalDays(1);
+        progress.setNextReviewDate(Date.valueOf(today.plusDays(1)));
+        progress.setReviewSchedule(REVIEW_SCHEDULE_DAY1);
+        progress.setLastStudiedAt(now);
+        progress.setUpdatedAt(now);
+        boolean updated = studentWordProgressService.updateById(progress);
+        ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR, "更新学习进度失败");
+
+        refreshHomeworkCache(loginUser.getId());
         return true;
     }
 
@@ -325,12 +368,17 @@ public class StudentStudyServiceImpl implements StudentStudyService {
                 .distinct()
                 .toList();
 
-        // 3. 进度过滤 NEW / LEARNING
+        // 3. 进度过滤：仅保留尚未完成首次学习的 NEW / LEARNING
         List<StudentWordProgress> progressList = studentWordProgressService.list(QueryWrapper.create()
                 .eq(StudentWordProgress::getStudentId, studentId)
                 .eq(StudentWordProgress::getClassId, classId)
                 .in(StudentWordProgress::getWordId, todayWordIds)
                 .in(StudentWordProgress::getStatus, STUDY_STATUS_SET));
+        if (CollUtil.isNotEmpty(progressList)) {
+            progressList = progressList.stream()
+                    .filter(progress -> progress.getNextReviewDate() == null)
+                    .toList();
+        }
         if (CollUtil.isEmpty(progressList)) {
             return cacheVO;
         }
@@ -400,22 +448,37 @@ public class StudentStudyServiceImpl implements StudentStudyService {
         ThrowUtils.throwIf(!STUDY_STATUS_SET.contains(progress.getStatus())
                         && !STATUS_MASTERED.equalsIgnoreCase(progress.getStatus()),
                 ErrorCode.OPERATION_ERROR, "单词学习状态异常");
-        ThrowUtils.throwIf(STATUS_MASTERED.equalsIgnoreCase(progress.getStatus()),
+        ThrowUtils.throwIf(isReviewCurveComplete(progress),
                 ErrorCode.OPERATION_ERROR, "该单词已掌握，无需再答");
+        ThrowUtils.throwIf(progress.getNextReviewDate() != null,
+                ErrorCode.OPERATION_ERROR, "该单词今日已学完，请到复习中巩固");
         return progress;
     }
 
-    /** 根据作答结果更新进度：NEW 首次答对后变为 LEARNING */
+    /** 复习曲线走完（满 6 次成功复习）才算真正掌握 */
+    private boolean isReviewCurveComplete(StudentWordProgress progress) {
+        if (progress == null) {
+            return false;
+        }
+        int reviewCount = progress.getReviewCount() == null ? 0 : progress.getReviewCount();
+        return STATUS_MASTERED.equalsIgnoreCase(progress.getStatus()) && reviewCount >= MASTERED_REVIEW_COUNT;
+    }
+
+    /** 根据作答结果更新进度：NEW 首次答对后变为 LEARNING，复习日期在学完后写入 */
     private String applyAnswerProgress(StudentWordProgress progress, boolean correct) {
         LocalDateTime now = LocalDateTime.now();
+        boolean firstLearn = STATUS_NEW.equalsIgnoreCase(progress.getStatus());
         if (correct) {
             progress.setCorrectCount((progress.getCorrectCount() == null ? 0 : progress.getCorrectCount()) + 1);
         } else {
             progress.setWrongCount((progress.getWrongCount() == null ? 0 : progress.getWrongCount()) + 1);
             progress.setIsWrongWord(1);
         }
-        if (STATUS_NEW.equalsIgnoreCase(progress.getStatus())) {
+        if (firstLearn) {
             progress.setStatus(STATUS_LEARNING);
+            if (progress.getReviewCount() == null) {
+                progress.setReviewCount(0);
+            }
         }
         progress.setLastStudiedAt(now);
         progress.setUpdatedAt(now);
@@ -495,7 +558,11 @@ public class StudentStudyServiceImpl implements StudentStudyService {
             if (progress == null) {
                 continue;
             }
-            progress.setStatus(wordVO.getProgressStatus().trim().toUpperCase());
+            String cacheStatus = wordVO.getProgressStatus().trim().toUpperCase();
+            if (STATUS_MASTERED.equals(cacheStatus) && !isReviewCurveComplete(progress)) {
+                cacheStatus = STATUS_LEARNING;
+            }
+            progress.setStatus(cacheStatus);
             if (wordVO.getCorrectCount() != null) {
                 progress.setCorrectCount(wordVO.getCorrectCount());
             }

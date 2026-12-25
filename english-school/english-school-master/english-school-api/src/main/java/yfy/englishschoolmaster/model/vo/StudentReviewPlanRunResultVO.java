@@ -23,7 +23,7 @@ public class StudentReviewPlanRunResultVO implements Serializable {
     private LocalDate reviewDate;
 
     /**
-     * 高频错题写入数
+     * 复习答错后进入今日清单的数量
      */
     private Integer highWrongCount;
 

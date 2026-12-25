@@ -78,12 +78,17 @@ router.beforeEach(async (to, from) => {
       return { path: '/index' }
     }
 
-    if (userStore.roles.length === 0) {
+    // 侧边栏存在内存里。刷新后角色已从本地恢复，roles 不再为空，
+    // 仍要重新生成菜单，否则左侧导航是空的。
+    const permissionStore = usePermissionStore()
+    if (userStore.roles.length === 0 || permissionStore.sidebarRouters.length === 0) {
       isRelogin.show = true
       try {
-        await userStore.getInfo()
+        if (userStore.roles.length === 0) {
+          await userStore.getInfo()
+        }
         isRelogin.show = false
-        const accessRoutes = await usePermissionStore().generateRoutes()
+        const accessRoutes = await permissionStore.generateRoutes()
         accessRoutes.forEach(route => {
           if (!isHttp(route.path)) {
             router.addRoute(route)

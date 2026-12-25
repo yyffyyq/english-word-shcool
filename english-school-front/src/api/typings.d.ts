@@ -347,7 +347,12 @@ declare namespace API {
     progressStatus?: string;
     correctCount?: number;
     wrongCount?: number;
+    completedToday?: boolean;
     options?: StudentStudyOptionVO[];
+  };
+
+  type StudentWordCompleteRequest = {
+    wordId?: number;
   };
 
   type StudentReviewCacheVO = {

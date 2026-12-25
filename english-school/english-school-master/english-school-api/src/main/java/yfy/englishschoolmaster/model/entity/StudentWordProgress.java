@@ -88,6 +88,11 @@ public class StudentWordProgress implements Serializable {
     private Date nextReviewDate;
 
     /**
+     * 下次复习原因：DAY1_FOLLOWUP 昨天新学，WRONG_RETRY 复习答错，CURVE 曲线到期
+     */
+    private String reviewSchedule;
+
+    /**
      * 最近一次学习或复习时间
      */
     private LocalDateTime lastStudiedAt;

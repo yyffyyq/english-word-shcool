@@ -82,7 +82,7 @@ export const constantRoutes = [
         path: 'teacher',
         component: () => import('@/views/approval/teacher/index'),
         name: 'TeacherApproval',
-        meta: { title: '教师注册申请', icon: 'form', roles: ['ADMIN'] }
+        meta: { title: '教师注册申请', icon: 'form', roles: ['ADMIN', 'TEACHER'] }
       }
     ]
   },
@@ -104,6 +104,43 @@ export const constantRoutes = [
         component: () => import('@/views/word/manage/index'),
         name: 'WordManage',
         meta: { title: '单词管理', icon: 'edit', roles: ['ADMIN', 'TEACHER'] }
+      }
+    ]
+  },
+  {
+    path: '/class',
+    component: Layout,
+    redirect: '/class/info',
+    name: 'Class',
+    alwaysShow: true,
+    meta: { title: '班级管理', icon: 'peoples', roles: ['ADMIN', 'TEACHER'] },
+    children: [
+      {
+        path: 'info',
+        component: () => import('@/views/class/info/index'),
+        name: 'ClassInfo',
+        meta: { title: '班级列表', icon: 'tree', roles: ['ADMIN', 'TEACHER'] }
+      },
+      {
+        path: 'task',
+        component: () => import('@/views/class/task/index'),
+        name: 'ClassWordTask',
+        meta: { title: '词书任务', icon: 'list', roles: ['ADMIN', 'TEACHER'] }
+      }
+    ]
+  },
+  {
+    path: '/learn',
+    component: Layout,
+    redirect: '/learn/plan',
+    name: 'Learn',
+    meta: { title: '学习计划', icon: 'date', roles: ['ADMIN', 'TEACHER'] },
+    children: [
+      {
+        path: 'plan',
+        component: () => import('@/views/learn/plan/index'),
+        name: 'LearnPlan',
+        meta: { title: '计划运维', icon: 'skill', roles: ['ADMIN', 'TEACHER'] }
       }
     ]
   },
@@ -204,7 +241,7 @@ export const dynamicRoutes = [
 ]
 
 const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHistory(import.meta.env.BASE_URL),
   routes: constantRoutes,
   scrollBehavior(to, from, savedPosition) {
     if (savedPosition) {

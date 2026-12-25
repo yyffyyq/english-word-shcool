@@ -546,10 +546,24 @@ public class ClassDailyAssignmentServiceImpl
             return;
         }
         LocalDateTime now = LocalDateTime.now();
+        Date tomorrow = Date.valueOf(LocalDate.now(ZONE_SHANGHAI).plusDays(1));
         for (StudentWordProgress progress : progressList) {
             boolean changed = false;
             if (PROGRESS_STATUS_MASTERED.equalsIgnoreCase(progress.getStatus())) {
                 progress.setStatus(PROGRESS_STATUS_LEARNING);
+                progress.setReviewCount(0);
+                progress.setIntervalDays(1);
+                progress.setNextReviewDate(tomorrow);
+                progress.setReviewSchedule("DAY1_FOLLOWUP");
+                changed = true;
+            } else if (!PROGRESS_STATUS_NEW.equalsIgnoreCase(progress.getStatus())
+                    && progress.getNextReviewDate() == null) {
+                progress.setIntervalDays(1);
+                progress.setNextReviewDate(tomorrow);
+                progress.setReviewSchedule("DAY1_FOLLOWUP");
+                if (progress.getReviewCount() == null) {
+                    progress.setReviewCount(0);
+                }
                 changed = true;
             }
             if (!Objects.equals(progress.getClassId(), classId)) {

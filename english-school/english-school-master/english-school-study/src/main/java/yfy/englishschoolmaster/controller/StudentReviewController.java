@@ -45,7 +45,7 @@ public class StudentReviewController {
      * @return 今日复习词表与数量
      */
     @Operation(summary = "获取今日复习词表",
-            description = "优先读 Redis（student.review.list），未命中回源；返回 PENDING 复习词及 reason（高频错题/次日必复/艾宾浩斯）。")
+            description = "优先读 Redis（student.review.list），未命中回源；按当天顺序返回 PENDING 复习词。原因：DAY1_FOLLOWUP 昨天新学，WRONG_RETRY 复习答错，CURVE 曲线到期。")
     @GetMapping("/today")
     @AuthCheck
     public BaseResponse<StudentReviewCacheVO> getTodayReview(HttpServletRequest httpRequest) {
@@ -58,7 +58,7 @@ public class StudentReviewController {
      * 复习四选一做题接口（学生）。
      */
     @Operation(summary = "复习四选一做题",
-            description = "判分并写入 answer_record（REVIEW/CHOICE）；答对推进艾宾浩斯，答错次日再复。")
+            description = "判分并写入 answer_record（REVIEW/CHOICE）。答对按 2、4、7、15、30 天推进，第 6 次答对记为已掌握；答错则明天按答错重来。")
     @PostMapping("/answer/choice")
     @AuthCheck
     public BaseResponse<StudentAnswerResultVO> answerChoice(
@@ -74,7 +74,7 @@ public class StudentReviewController {
      * 复习拼写做题接口（学生）。
      */
     @Operation(summary = "复习拼写做题",
-            description = "拼写判分并写入 answer_record（REVIEW/SPELL）；答对推进艾宾浩斯，答错次日再复。")
+            description = "拼写判分并写入 answer_record（REVIEW/SPELL）。答对按 2、4、7、15、30 天推进，第 6 次答对记为已掌握；答错则明天按答错重来。")
     @PostMapping("/answer/spell")
     @AuthCheck
     public BaseResponse<StudentAnswerResultVO> answerSpell(
@@ -90,7 +90,7 @@ public class StudentReviewController {
      * 手动生成复习计划（管理员）：可指定复习日，默认今天。
      */
     @Operation(summary = "手动生成复习计划",
-            description = "管理员按复习日生成清单（默认今天）：高频错题>次日必复>艾宾浩斯到期。系统定时任务每天 04:00 也会执行。")
+            description = "管理员按复习日从待复习池生成清单（默认今天）。顺序：昨天新学、复习答错、其余按学习时间从早到晚。数量不超过每日复习上限，未选中的单词仍留在池中。系统定时任务每天 04:00 也会执行。")
     @PostMapping("/plan/run")
     @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
     public BaseResponse<StudentReviewPlanRunResultVO> runPlan(

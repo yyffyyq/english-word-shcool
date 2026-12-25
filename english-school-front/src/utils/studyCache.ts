@@ -19,12 +19,17 @@ export function isWordMastered(status?: string) {
   return (status || '').toUpperCase() === WORD_STATUS.MASTERED
 }
 
+export function isWordCompletedToday(word?: API.StudentHomeworkWordVO | null) {
+  if (!word) return false
+  return Boolean(word.completedToday) || isWordMastered(word.progressStatus)
+}
+
 export function getPendingWordCount(words: API.StudentHomeworkWordVO[] = []) {
-  return words.filter((word) => !isWordMastered(word.progressStatus)).length
+  return words.filter((word) => !isWordCompletedToday(word)).length
 }
 
 export function getMasteredWordCount(words: API.StudentHomeworkWordVO[] = []) {
-  return words.filter((word) => isWordMastered(word.progressStatus)).length
+  return words.filter((word) => isWordCompletedToday(word)).length
 }
 
 export function getStudyHomeworkCache(): StudyHomeworkCache | null {
@@ -74,5 +79,5 @@ export function updateStudyWordInCache(
 }
 
 export function getUnmasteredWords(words: API.StudentHomeworkWordVO[] = []) {
-  return words.filter((word) => !isWordMastered(word.progressStatus))
+  return words.filter((word) => !isWordCompletedToday(word))
 }

@@ -6,13 +6,14 @@ import createVitePlugins from './vite/plugins/index.js'
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 // 本地开发代理到服务器后端
 const baseUrl = 'http://8.130.45.129'
-
+// const baseUrl = 'http://127.0.0.1:8081'
 // https://vitejs.dev/config/
 export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, process.cwd())
   const { VITE_APP_ENV } = env
   return {
-    base: VITE_APP_ENV === 'production' ? '/' : '/',
+    // 生产环境挂在 /manage/，与 Nginx location /manage/ 一致；本地开发仍用 /
+    base: VITE_APP_ENV === 'production' ? '/manage/' : '/',
     plugins: createVitePlugins(env, command === 'build'),
     resolve: {
       alias: {

@@ -16,6 +16,7 @@ import yfy.englishschoolmaster.config.RedisConfig;
 import yfy.englishschoolmaster.constant.RedisTypeConstant;
 import yfy.englishschoolmaster.exception.ErrorCode;
 import yfy.englishschoolmaster.exception.ThrowUtils;
+import yfy.englishschoolmaster.mapper.TeacherApprovalMapper;
 import yfy.englishschoolmaster.mapper.UserAccountMapper;
 import yfy.englishschoolmaster.model.dto.SystemLoginRequest;
 import yfy.englishschoolmaster.model.dto.SystemRegisterRequest;
@@ -23,6 +24,7 @@ import yfy.englishschoolmaster.model.dto.UserAccountLoginRequest;
 import yfy.englishschoolmaster.model.dto.UserAccountStudentRegisterRequest;
 import yfy.englishschoolmaster.model.dto.WxSessionResult;
 import yfy.englishschoolmaster.model.entity.ClassStudent;
+import yfy.englishschoolmaster.model.entity.TeacherApproval;
 import yfy.englishschoolmaster.model.entity.UserAccount;
 import yfy.englishschoolmaster.model.vo.UserAccountVO;
 import yfy.englishschoolmaster.service.ClassStudentService;
@@ -47,12 +49,17 @@ public class UserAccountServiceImpl extends ServiceImpl<UserAccountMapper, UserA
 
     private static final String STATUS_DISABLED = "DISABLED";
     private static final String STATUS_NORMAL = "NORMAL";
+    private static final String STATUS_PENDING = "PENDING";
     private static final String STATUS_IN_CLASS = "IN_CLASS";
     private static final String ROLE_STUDENT = "STUDENT";
+    private static final String ROLE_TEACHER = "TEACHER";
     private static final String ROLE_ADMIN = "ADMIN";
 
     @Autowired
     private WxMiniAppService wxMiniAppService;
+
+    @Autowired
+    private TeacherApprovalMapper teacherApprovalMapper;
 
     @Autowired
     private UserSessionRedisService userSessionRedisService;
@@ -75,7 +82,7 @@ public class UserAccountServiceImpl extends ServiceImpl<UserAccountMapper, UserA
      * 获取登录用户信息
      *
      * @param request 登录请求体
-     * @return 封装后信息 UserAccountVO；未注册时仅返回 openid
+     * @return 已注册用户返回账号；教师审核中返回 PENDING；未注册时仅返回 openid
      */
     @Override
     public UserAccountVO getLogin(UserAccountLoginRequest request) {
@@ -111,6 +118,13 @@ public class UserAccountServiceImpl extends ServiceImpl<UserAccountMapper, UserA
         UserAccount userAccount = this.getOne(QueryWrapper.create()
                 .eq(UserAccount::getOpenid, openid));
         if (userAccount == null) {
+            // 教师还没有账号时，用 openid 再查待审批记录，避免退出后被要求重新注册
+            if (ROLE_TEACHER.equals(loginRole)) {
+                UserAccountVO pendingTeacher = buildPendingTeacherLogin(openid);
+                if (pendingTeacher != null) {
+                    return pendingTeacher;
+                }
+            }
             UserAccountVO unregisteredVO = new UserAccountVO();
             unregisteredVO.setOpenid(openid);
             return unregisteredVO;
@@ -127,6 +141,29 @@ public class UserAccountServiceImpl extends ServiceImpl<UserAccountMapper, UserA
         // 学生登录后刷新今日复习单词缓存
         cacheStudentReview(userAccountVO);
         return userAccountVO;
+    }
+
+    /**
+     * 教师账号尚未创建时，若已有待审批申请，按审核中状态返回。
+     * 不写登录会话，审核通过前不能访问教师业务接口。
+     */
+    private UserAccountVO buildPendingTeacherLogin(String openid) {
+        List<TeacherApproval> pendingList = teacherApprovalMapper.selectListByQuery(QueryWrapper.create()
+                .eq(TeacherApproval::getOpenid, openid)
+                .eq(TeacherApproval::getStatus, STATUS_PENDING)
+                .orderBy(TeacherApproval::getCreatedAt, false)
+                .limit(1));
+        if (pendingList == null || pendingList.isEmpty()) {
+            return null;
+        }
+        TeacherApproval pendingApproval = pendingList.get(0);
+        UserAccountVO pendingUser = new UserAccountVO();
+        pendingUser.setOpenid(openid);
+        pendingUser.setRole(ROLE_TEACHER);
+        pendingUser.setStatus(STATUS_PENDING);
+        pendingUser.setRealName(pendingApproval.getRealName());
+        pendingUser.setSchoolName(pendingApproval.getSchoolName());
+        return pendingUser;
     }
 
     /**

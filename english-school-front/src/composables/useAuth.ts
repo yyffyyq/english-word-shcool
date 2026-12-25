@@ -79,6 +79,18 @@ export function useAuth() {
       const userAccount = result.data as LoginUserVO | undefined
       const openid = userAccount?.openid || userAccount?.openId || ''
 
+      // 教师不在 user_account 中，但待审核表已有记录：id 为空，status=PENDING
+      if (result.code === 0 && isPendingTeacher(userAccount)) {
+        const user = mapPendingTeacher(userAccount as LoginUserVO, openid)
+        store.setUser(user, `pending_teacher_${openid || user.id}`)
+        store.clearPendingAuth()
+        closeWxLogin()
+        uni.showToast({ title: '账号审核中，请等待', icon: 'none' })
+        syncCustomTabBar('pages/mine/index')
+        uni.switchTab({ url: '/pages/mine/index' })
+        return
+      }
+
       if (isUnregisteredUser(result, userAccount, openid)) {
         uni.showToast({ title: '请先注册用户', icon: 'none' })
         store.setPendingAuth(buildPendingRegisterAuth(userAccount, role, code, openid))
@@ -312,11 +324,31 @@ function buildPendingRegisterAuth(
   }
 }
 
+function isPendingTeacher(userAccount: LoginUserVO | undefined) {
+  if (!userAccount) return false
+  const role = (userAccount.role || '').toLowerCase()
+  const status = (userAccount.status || '').toLowerCase()
+  return role === 'teacher' && status === 'pending'
+}
+
+function mapPendingTeacher(userAccount: LoginUserVO, openid: string): UserInfo {
+  return {
+    id: userAccount.id ? String(userAccount.id) : `pending_${openid || 'teacher'}`,
+    openid,
+    role: 'teacher',
+    name: userAccount.realName || '微信用户',
+    school: userAccount.schoolName,
+    status: 'pending',
+    avatar: userAccount.avatarUrl,
+  }
+}
+
 function isUnregisteredUser(
   result: API.BaseResponseUserAccountVO,
   userAccount: LoginUserVO | undefined,
   openid: string,
 ) {
+  if (isPendingTeacher(userAccount)) return false
   return result.message === '请注册用户' || (Boolean(openid) && !userAccount?.id)
 }
 

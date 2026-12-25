@@ -11,7 +11,7 @@
       <text class="card-label">待学单词</text>
       <text v-if="loading" class="card-tip">加载中...</text>
       <text v-else-if="totalCount > 0" class="card-tip">
-        已掌握 {{ masteredCount }} / {{ totalCount }}
+        已完成 {{ masteredCount }} / {{ totalCount }}
       </text>
     </view>
 
@@ -95,7 +95,7 @@ function handleStart() {
 
   if (pendingCount.value <= 0) {
     uni.showToast({
-      title: totalCount.value > 0 ? '今日单词已全部掌握' : '暂无待学单词',
+      title: totalCount.value > 0 ? '今日单词已全部完成' : '暂无待学单词',
       icon: 'none',
     })
     return

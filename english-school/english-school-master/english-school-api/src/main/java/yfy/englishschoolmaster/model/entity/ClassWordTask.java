@@ -53,6 +53,11 @@ public class ClassWordTask implements Serializable {
     private Integer dailyNewCount;
 
     /**
+     * 每日复习上限。为空时按每日新词数量的 6 倍计算
+     */
+    private Integer dailyReviewLimit;
+
+    /**
      * 任务开始日期，为空表示立即开始
      */
     private Date startDate;

@@ -18,6 +18,7 @@ import yfy.englishschoolmaster.exception.ErrorCode;
 import yfy.englishschoolmaster.exception.ThrowUtils;
 import yfy.englishschoolmaster.model.dto.StudentStudy.StudentChoiceAnswerRequest;
 import yfy.englishschoolmaster.model.dto.StudentStudy.StudentSpellAnswerRequest;
+import yfy.englishschoolmaster.model.dto.StudentStudy.StudentWordCompleteRequest;
 import yfy.englishschoolmaster.model.dto.StudentStudy.StudentWordStatusUpdateRequest;
 import yfy.englishschoolmaster.model.vo.StudentAnswerResultVO;
 import yfy.englishschoolmaster.model.vo.StudentHomeworkCacheVO;
@@ -130,6 +131,22 @@ public class StudentStudyController {
         boolean result = studentStudyService.updateWordStatus(request, loginUser);
 
         // 3. 封装返回
+        return ResultUtils.success(result);
+    }
+
+    /**
+     * 完成今日新词学习（学生）：
+     * 学完后保持 LEARNING，安排次日复习，并从今日作业中移除。
+     */
+    @Operation(summary = "完成今日新词学习",
+            description = "学生完成选择、拼写和例句后调用；状态保持 LEARNING，写入次日复习日期，并刷新今日作业缓存。")
+    @PutMapping("/progress/complete")
+    @AuthCheck
+    public BaseResponse<Boolean> completeTodayWord(@RequestBody StudentWordCompleteRequest request,
+                                                   HttpServletRequest httpRequest) {
+        ThrowUtils.throwIf(request == null, ErrorCode.PARAMS_ERROR, "学完请求为空");
+        UserAccountVO loginUser = getLoginUser(httpRequest);
+        boolean result = studentStudyService.completeTodayWord(request, loginUser);
         return ResultUtils.success(result);
     }
 

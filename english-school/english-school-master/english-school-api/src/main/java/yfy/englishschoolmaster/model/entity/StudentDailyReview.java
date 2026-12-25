@@ -58,9 +58,14 @@ public class StudentDailyReview implements Serializable {
 
     /**
      * 进入复习计划的原因：
-     * HIGH_WRONG 前一日高频错题，DAY1_FOLLOWUP 新学词次日必复，EBBINGHAUS 艾宾浩斯间隔到期
+     * DAY1_FOLLOWUP 昨天新学，WRONG_RETRY 复习答错，CURVE 曲线到期
      */
     private String reason;
+
+    /**
+     * 当天复习顺序，从 1 开始
+     */
+    private Integer sortOrder;
 
     /**
      * 复习状态：PENDING 待复习，DONE 已完成

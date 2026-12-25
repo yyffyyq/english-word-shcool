@@ -13,14 +13,14 @@ import java.time.LocalDate;
 
 /**
  * 学生复习服务：
- * 按艾宾浩斯等规则生成复习计划，提供今日复习词表与复习判题能力。
+ * 从待复习池生成今日复习清单，并按艾宾浩斯间隔判题。
  *
  * @author <a href="https://github.com/yyffyyq">代码制造者yfy</a>
  */
 public interface StudentReviewService extends IService<StudentDailyReview> {
 
     /**
-     * 按指定复习日生成全量复习计划（规则：高频错题 > 次日必复 > 艾宾浩斯）。
+     * 按指定复习日生成复习清单。顺序：昨天新学、复习答错、其余按学习时间从早到晚，并受每日复习上限约束。
      *
      * @param reviewDate 复习日
      * @return 生成结果统计
@@ -54,7 +54,7 @@ public interface StudentReviewService extends IService<StudentDailyReview> {
 
     /**
      * 复习四选一判题：
-     * 校验单词在今日待复习列表中，答对推进艾宾浩斯间隔
+     * 校验单词在今日待复习列表中。答对推进间隔，第 6 次答对记为已掌握
      *
      * @param request   作答请求（wordId、optionId）
      * @param loginUser 当前登录学生
@@ -64,7 +64,7 @@ public interface StudentReviewService extends IService<StudentDailyReview> {
 
     /**
      * 复习拼写判题：
-     * 忽略大小写比对，答错则次日再复
+     * 忽略大小写比对。答错则明天按答错重来
      *
      * @param request   作答请求（wordId、spelledText）
      * @param loginUser 当前登录学生
